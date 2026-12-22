@@ -18,7 +18,8 @@
  *   - The post waits up to POST_WAIT_FOR_LISTS_HOURS for the lists, so a blip
  *     that clears on the next tick doesn't produce a "delayed" post. After
  *     that it goes out with LIST_DELAYED_NOTE instead of claiming the list
- *     was updated.
+ *     was updated, and once both lists catch up a short follow-up
+ *     (LIST_FOLLOWUP) is posted on its own.
  *   - Any failed step emails once per week (with the tail of its output), and
  *     again once when it recovers.
  *
@@ -39,6 +40,13 @@ const POST_WAIT_FOR_LISTS_HOURS = 2;
 
 /** Replaces the "list has been updated" line when the lists aren't done. */
 const LIST_DELAYED_NOTE = '(working on an issue with the letterboxd list update) (sorry for the delay)';
+
+/**
+ * Posted on its own once the lists catch up after a week that went out with
+ * LIST_DELAYED_NOTE. It's the line the delayed post left out; the link matches
+ * METRO_LIST_SHORTLINK in post-weekly-update.ts.
+ */
+const LIST_FOLLOWUP = 'list has been updated on letterboxd: https://boxd.it/HRGYm';
 
 /** Lines of a failed step's output to include in its alert email. */
 const ALERT_TAIL_LINES = 40;
@@ -131,9 +139,22 @@ async function runPipeline(): Promise<boolean> {
             allOk = (await settle('discord', await runScript('post-weekly-update'))) && allOk;
         } else if (hrs >= POST_WAIT_FOR_LISTS_HOURS) {
             console.warn(`[pipeline] lists still not updated ${hrs.toFixed(1)}h after promote — posting without them`);
-            allOk = (await settle('discord', await runScript('post-weekly-update', ['--list-note', LIST_DELAYED_NOTE]))) && allOk;
+            const posted = await settle('discord', await runScript('post-weekly-update', ['--list-note', LIST_DELAYED_NOTE]));
+            // Remember the post went out without the list line, so the
+            // follow-up below knows to fill it in once the lists catch up.
+            if (posted) await markStepDone('discord:lists-delayed');
+            allOk = posted && allOk;
         } else {
             console.log(`[pipeline] holding the #mank post for the lists (${hrs.toFixed(1)}h of ${POST_WAIT_FOR_LISTS_HOURS}h)`);
+        }
+    }
+
+    // 4. The follow-up for a delayed post, once per week. Runs in the same tick
+    //    that the lists finally succeed, since the list steps above run first.
+    if (await stepDoneThisWeek('discord:lists-delayed') && !(await stepDoneThisWeek('discord:lists-followup'))) {
+        const listsDone = (await Promise.all(LIST_STEPS.map(stepDoneThisWeek))).every(Boolean);
+        if (listsDone) {
+            allOk = (await settle('discord:lists-followup', await runScript('mank-message', ['post', LIST_FOLLOWUP]))) && allOk;
         }
     }
 

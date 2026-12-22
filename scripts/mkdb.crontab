@@ -40,7 +40,7 @@ PATH=/usr/bin:/bin
 # Failure handling: a failed step emails once (with its output) and retries
 # hourly; it emails again when it recovers. The post waits up to 2 hours for
 # the lists, then goes out with a "working on it" note instead of claiming the
-# list was updated.
+# list was updated, and posts a follow-up once the lists catch up.
 0  * * * * cd /root/mkdb && npm run weekly-pipeline >> dumps/pipeline_$(date +\%F).log 2>&1
 
 # Hourly — check the live site and email on failure.
