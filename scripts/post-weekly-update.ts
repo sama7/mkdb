@@ -11,8 +11,11 @@
 // need discord.js as a dependency.
 //
 // Flags:
-//   --dry-run   generate images + print the message, but don't post; writes
-//               the images to /tmp/weekly-out for inspection.
+//   --dry-run              generate images + print the message, but don't
+//                          post; writes the images to /tmp/weekly-out.
+//   --list-note "<text>"   post <text> in place of the "list has been updated
+//                          on letterboxd" line, for weeks the list update
+//                          failed.
 
 import 'dotenv/config';
 import fs from 'node:fs';
@@ -24,11 +27,25 @@ const CHANNEL_ID = process.env.MANK_CHANNEL_ID || '1286092918762770462';
 const TOKEN = process.env.DISCORD_TOKEN;
 const METRO_LIST_SHORTLINK = 'https://boxd.it/HRGYm';   // letterboxd.com/samah_/list/mkdb-top-1000/
 
-function buildContent(week: number): string {
+/**
+ * The second line normally points at the freshly updated Letterboxd list.
+ * `listNote` replaces it for weeks where the list update failed, so the post
+ * never claims the list was updated when it wasn't.
+ */
+function buildContent(week: number, listNote?: string): string {
     return (
         `MKDb Week ${week} is now live: [mkdb.co](https://mkdb.co)\n\n` +
-        `list has been updated on letterboxd: ${METRO_LIST_SHORTLINK}`
+        (listNote ?? `list has been updated on letterboxd: ${METRO_LIST_SHORTLINK}`)
     );
+}
+
+/** Value of `--list-note "<text>"`, if given. */
+function parseListNote(argv: string[]): string | undefined {
+    const i = argv.indexOf('--list-note');
+    if (i === -1) return undefined;
+    const note = argv[i + 1]?.trim();
+    if (!note) throw new Error('--list-note needs the text to post in place of the Letterboxd line');
+    return note;
 }
 
 async function postToDiscord(content: string, images: { filename: string; buffer: Buffer }[]): Promise<void> {
@@ -61,7 +78,7 @@ async function main() {
     console.log(`[weekly-post] start at ${new Date().toLocaleString('en-US', { timeZone: 'America/New_York' })} ET${dryRun ? ' (DRY RUN)' : ''}`);
 
     const week = await fetchCurrentWeek();
-    const content = buildContent(week);
+    const content = buildContent(week, parseListNote(process.argv));
     console.log(`[weekly-post] week ${week}. message:\n---\n${content}\n---`);
 
     console.log('[weekly-post] generating 5 images...');
