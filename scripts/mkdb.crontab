@@ -21,32 +21,27 @@ PATH=/usr/bin:/bin
 # state syncs (metro + lank) run ~42-49 min. See scripts/scheduled-sync.ts.
 0 17 * * 0 cd /root/mkdb && npm run sync:scheduled >> dumps/sync_$(date +\%F).log 2>&1
 
-# Hourly, every day — the weekly promote chain, gated on
-# scripts/preflight-promote.ts.
+# Hourly, every day — the weekly pipeline (scripts/weekly-pipeline.ts):
+# promote, then both Letterboxd lists, then the #mank post. Each run does
+# whatever is still outstanding this week and records each finished step, so a
+# failed step is retried next hour instead of being forgotten.
 #
-# Hourly rather than once at Monday midnight because the sync now waits out a
-# Letterboxd outage (re-probing every 30 min) instead of publishing a partial
-# week. That can push the sync many hours past midnight, so a single fixed
-# promote would simply miss the week. Every day rather than only Monday so a
-# sync that overruns into Tuesday still lands its week. The gate makes reruns
-# safe and cheap:
-#   - this week already promoted  -> exits 1, chain stops, no output
-#   - a sync is still running     -> exits 1, waits for the next tick
-#   - any member incomplete       -> exits 1; emails once, 14h into the week
-#   - staging complete            -> exits 0, the chain below runs
-# So the first tick where the data is good promotes, and every later tick that
-# week is a no-op. A week can no longer be lost to a slow sync. In the normal
-# case this is one cheap gate query an hour and nothing else.
+# This replaced a `promote && list && list && post >> log` chain. In December
+# 2026 a revoked Letterboxd token failed the metro list update; the `&&`
+# silently skipped the rest, and because `>>` bound only to the last command
+# cron discarded the error ("No MTA installed, discarding output"). Keep this a
+# single command so the redirect captures every step's output.
 #
-# The chain itself (each step gated on the prior succeeding, so stale data
-# never propagates):
-#   1. promote: swap staging into live, recompute similarity, append the new
-#      ranking week, trim history, delete orphan films + posters (~30 sec)
-#   2. push the metro top 1000 to Letterboxd   (~7-8 min)
-#   3. push the lank top 1000 to Letterboxd     (~7-8 min)
-#   4. post the weekly status update to Discord #mank with 5 grid images
-#      (needs DISCORD_TOKEN; a few seconds).
-0  * * * * cd /root/mkdb && npm run preflight-promote && npm run promote && npm run update-letterboxd-list:metro && npm run update-letterboxd-list:lank && npm run post-weekly-update >> dumps/promote_$(date +\%F).log 2>&1
+# Normal week: the promote waits behind scripts/preflight-promote.ts until the
+# sync's data is complete (zero tolerance), so it lands on the first tick after
+# the sync finishes, usually Monday 00:00. Lists and the post follow in the same
+# run. Every later tick that week is a few cheap queries.
+#
+# Failure handling: a failed step emails once (with its output) and retries
+# hourly; it emails again when it recovers. The post waits up to 2 hours for
+# the lists, then goes out with a "working on it" note instead of claiming the
+# list was updated.
+0  * * * * cd /root/mkdb && npm run weekly-pipeline >> dumps/pipeline_$(date +\%F).log 2>&1
 
 # Hourly — check the live site and email on failure.
 #

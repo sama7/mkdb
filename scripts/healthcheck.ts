@@ -10,6 +10,9 @@
  * So these checks assert on payloads, not status codes: each one encodes a
  * property the page actually needs in order to render.
  *
+ * It also exchanges the Letterboxd refresh token, because a revoked token
+ * otherwise surfaces only when Monday's list update fails.
+ *
  * Alerts are deduplicated through a state file — a check that keeps failing
  * emails once, then stays quiet until it recovers, so a persistent outage does
  * not produce hourly mail. Recovery sends one "resolved" note.
@@ -115,6 +118,36 @@ async function checkShell(): Promise<CheckResult> {
     }
 }
 
+/**
+ * The Letterboxd refresh token the list updates depend on.
+ *
+ * In December 2026 Letterboxd revoked it mid-week, and nobody found out until
+ * Monday's list update failed. Exchanging it here hourly gives days of warning
+ * instead. Only Letterboxd's definitive rejection (invalid_grant /
+ * invalid_client) counts as a failure: the token endpoint has had flaky
+ * spells, and a network blip shouldn't page anyone.
+ */
+async function checkLetterboxdListAuth(): Promise<CheckResult> {
+    const name = 'letterboxd:list-auth';
+    try {
+        const { fetchAccessToken } = await import('./update-letterboxd-list.js');
+        await fetchAccessToken();
+        return { name, ok: true, detail: 'refresh token accepted' };
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/invalid_(grant|client)|must be set/.test(msg)) {
+            return {
+                name,
+                ok: false,
+                detail: `Letterboxd rejected the list-update credentials (${msg.slice(0, 120)}). ` +
+                    'The weekly list updates will fail until LETTERBOXD_REFRESH_TOKEN in .env is replaced.',
+            };
+        }
+        console.warn(`[healthcheck] ${name}: inconclusive, not counted as a failure (${msg.slice(0, 160)})`);
+        return { name, ok: true, detail: 'inconclusive (transient error)' };
+    }
+}
+
 async function main() {
     const results = [
         await checkShell(),
@@ -122,6 +155,7 @@ async function main() {
         await checkMembers('/api/lank/members', 'lank'),
         await checkRankings('/api/rankings', 'metro'),
         await checkRankings('/api/lank', 'lank'),
+        await checkLetterboxdListAuth(),
     ];
 
     for (const r of results) {

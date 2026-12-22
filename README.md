@@ -190,11 +190,11 @@ Three stages, scheduled and monitored independently:
 - `npm run update-letterboxd-list:metro` / `:lank` — push the latest top 1000 for each network to Letterboxd ([mkdb-top-1000](https://letterboxd.com/samah_/list/mkdb-top-1000/) / [lkdb-top-1000](https://letterboxd.com/samah_/list/lkdb-top-1000/)) via the Letterboxd API. Auth uses `LETTERBOXD_REFRESH_TOKEN` (refresh_token grant — required for write scope on the owner's lists). ~40 seconds per run; a no-op run that finds the list already correct takes ~13s. See "Letterboxd list updates" below for why the rebuild looks the way it does.
 - `npm run post-weekly-update` — post the weekly status to Discord **#mank** as the bot: the `MKDb Week N is now live` message plus five grid images (top ranked, risers, fallers, new entries, new departures) generated server-side by [`scripts/weekly-images.ts`](scripts/weekly-images.ts) with `sharp`. Needs `DISCORD_TOKEN`. Text is rendered via the bundled font in [`assets/fonts/Roboto.ttf`](assets/fonts/) (the VPS has no system fonts, so the script points fontconfig at the bundled font at runtime — nothing to install).
 
-The crontab chains promote → metro list → lank list → Discord post with `&&`, so each step is gated on the previous succeeding and a botched promote never propagates stale data downstream.
+Promote, both list updates and the Discord post run as one **weekly pipeline** ([`scripts/weekly-pipeline.ts`](scripts/weekly-pipeline.ts)), fired hourly by cron. Each run does whatever is still outstanding this week, and finished steps are recorded in `weekly_pipeline_steps`, so a step that fails is retried on the next tick instead of being forgotten. Once the promote has run, the steps don't block each other: a failed list update doesn't stop the other list or the post. The post waits up to 2 hours for the lists, then goes out with a "working on it" note rather than claiming the list was updated. It replaced a crontab `promote && list && list && post` chain that failed silently in December 2026 (see [Outages and alerting](#outages-and-alerting)). An advisory lock stops two runs from ever overlapping.
 
-**The promote is gated on the sync having been complete.** [`scripts/preflight-promote.ts`](scripts/preflight-promote.ts) runs first and exits non-zero — stopping the whole chain — unless every member in staging has both a watched count and at least one rating. Zero tolerance is deliberate: the rankings are an average across the whole community, so a member missing their ratings doesn't merely omit that member, it shifts every film they would have rated. A mostly-complete week is a wrong week, not a slightly stale one. Holding leaves last week's correct data live.
+**The promote is gated on the sync having been complete.** [`scripts/preflight-promote.ts`](scripts/preflight-promote.ts) runs before the promote and holds it — nothing else in the pipeline runs that hour — unless every member in staging has both a watched count and at least one rating. Zero tolerance is deliberate: the rankings are an average across the whole community, so a member missing their ratings doesn't merely omit that member, it shifts every film they would have rated. A mostly-complete week is a wrong week, not a slightly stale one. Holding leaves last week's correct data live.
 
-Because of that gate the chain is safe to re-run, so cron fires it **hourly** rather than once at Monday midnight. Each rerun no-ops cheaply when the week is already promoted, a sync is still running, or staging is incomplete — the first tick where the data is good promotes, and everything after that is one gate query. This is what keeps a week from being lost when a sync runs long (see below).
+Because of that gate the pipeline is safe to re-run, so cron fires it **hourly** rather than once at Monday midnight. The gate holds quietly while a sync is still running or staging is incomplete. The first tick where the data is good promotes, and every tick after that is a few cheap queries. This is what keeps a week from being lost when a sync runs long (see below).
 
 ```bash
 # Manual local run (one-off)
@@ -208,7 +208,7 @@ nohup npm run sync > dumps/sync_$(date +%F).log 2>&1 &
 nohup npm run promote > dumps/promote_$(date +%F).log 2>&1 &
 ```
 
-In production both stages run on a weekly cron — the **sync scheduler** at Sun 5:00 PM ET, promote at Mon 12:00 AM ET. The source of truth is [`scripts/mkdb.crontab`](scripts/mkdb.crontab); install (or re-install on a new VPS) with:
+In production the **sync scheduler** fires at Sun 5:00 PM ET and the weekly pipeline hourly (so it promotes at Mon 12:00 AM ET once the sync is done). The source of truth is [`scripts/mkdb.crontab`](scripts/mkdb.crontab); install (or re-install on a new VPS) with:
 
 ```bash
 crontab scripts/mkdb.crontab
@@ -257,6 +257,14 @@ tell an outage apart from a member-specific problem:
 A sync that waits out an outage can finish many hours late, which is why the
 promote chain runs hourly instead of once at midnight.
 
+### December 2026: the silent list-update failure
+
+Between Dec 14 and Dec 21 Letterboxd revoked the `LETTERBOXD_REFRESH_TOKEN` (`POST /auth/token` started returning `401 {"error":"invalid_grant"}`). On Monday the metro list update failed at authentication. The crontab `&&` chain then skipped the lank list and the #mank post, and since the `>>` redirect bound only to the last command, cron discarded the error. Every hourly rerun saw "already promoted" and stopped. mkdb.co had week 107 the whole time, but #mank stayed silent for a day and nothing alerted.
+
+Fixed by the weekly pipeline (per-step retries and an alert on each failure) and by the health check, which now exchanges the refresh token every hour so a revoked token raises an alert within the hour, well before Monday's run. The updater fails at authentication before touching either list, so the public lists stay up and simply keep last week's contents until the token is replaced.
+
+**Replacing the refresh token:** issue a new one through the authorization_code flow, put it in `LETTERBOXD_REFRESH_TOKEN` in `/root/mkdb/.env`, then either wait for the next hourly pipeline run or run `npm run weekly-pipeline` by hand. No restart is needed, because every job reads `.env` when it starts.
+
 ### Alerting
 
 Critical alerts go out by email through [`lib/alert.ts`](lib/alert.ts). Delivery
@@ -271,7 +279,8 @@ Alerts fire for the cases a human has to act on:
 | --- | --- |
 | `npm run sync` | the run finishes with incomplete members, or crashes outright |
 | `npm run preflight-promote` | a week is still unpromotable 14h in (deduplicated to once per week via `promote_alert_log`) |
-| `npm run healthcheck` | a live-site check fails (once per failure, plus one note on recovery) |
+| `npm run weekly-pipeline` | a step (promote, either list, the post) fails — once per step per week with the tail of its output, plus one note when a retry recovers it |
+| `npm run healthcheck` | a live-site check fails, or Letterboxd rejects the list-update refresh token (once per failure, plus one note on recovery) |
 
 ### Health check
 

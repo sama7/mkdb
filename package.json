@@ -12,6 +12,7 @@
     "sync": "node dist/sync/index.js",
     "sync:scheduled": "node dist/scripts/scheduled-sync.js",
     "preflight-promote": "node dist/scripts/preflight-promote.js",
+    "weekly-pipeline": "node dist/scripts/weekly-pipeline.js",
     "promote": "node dist/scripts/promote.js",
     "healthcheck": "node dist/scripts/healthcheck.js",
     "backfill-watched": "node dist/scripts/backfill-watched.js",

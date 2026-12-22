@@ -14,7 +14,7 @@
  * This checks the staging rows about to go live rather than parsing logs: an
  * invariant on the data itself can't be fooled by a job that exited 0.
  *
- * Designed to be run repeatedly (the crontab fires it hourly through Monday)
+ * Designed to be run repeatedly (scripts/weekly-pipeline.ts calls it hourly)
  * so a week still lands after the sync has spent hours waiting out an outage.
  * The three hold conditions are ordered cheapest-first and all no-op quietly;
  * only a genuinely stuck week emails, and only once per week.
@@ -25,6 +25,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import pool from '../db/conn.js';
 import { sendCriticalAlert } from '../lib/alert.js';
+import { alertOncePerWeek, alreadyPromotedThisWeek, ensureWeeklyTables, hoursIntoWeek } from '../lib/weekly.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -40,30 +41,6 @@ interface IncompleteMember {
     username: string;
     num_films_watched: number | null;
     rating_count: number;
-}
-
-/** True once this week's rankings have been computed — makes reruns no-ops. */
-async function alreadyPromotedThisWeek(): Promise<boolean> {
-    const { rows } = await pool.query<{ done: boolean }>(`
-        SELECT COALESCE(
-            MAX(week_computed_at AT TIME ZONE 'America/New_York')
-                >= date_trunc('week', NOW() AT TIME ZONE 'America/New_York'),
-            false
-        ) AS done
-        FROM film_rankings_history
-        WHERE network = 'metro'
-    `);
-    return rows[0]?.done === true;
-}
-
-/** Hours since the current week began (Monday 00:00 ET). */
-async function hoursIntoWeek(): Promise<number> {
-    const { rows } = await pool.query<{ hrs: string }>(`
-        SELECT EXTRACT(EPOCH FROM (
-            (NOW() AT TIME ZONE 'America/New_York') - date_trunc('week', NOW() AT TIME ZONE 'America/New_York')
-        )) / 3600 AS hrs
-    `);
-    return Number(rows[0]?.hrs ?? 0);
 }
 
 /** A sync still running means staging is mid-write, not broken. */
@@ -116,21 +93,6 @@ async function findIncompleteMembers(): Promise<IncompleteMember[]> {
     return rows;
 }
 
-/** Emails at most once per week, so hourly reruns don't become hourly mail. */
-async function alertOncePerWeek(subject: string, body: string): Promise<void> {
-    const { rows } = await pool.query<{ fresh: boolean }>(`
-        INSERT INTO promote_alert_log (week_start, subject)
-        VALUES (date_trunc('week', NOW() AT TIME ZONE 'America/New_York'), $1)
-        ON CONFLICT (week_start, subject) DO NOTHING
-        RETURNING true AS fresh
-    `, [subject]);
-    if (rows.length === 0) {
-        console.log(`[preflight] already alerted this week for "${subject}" — staying quiet`);
-        return;
-    }
-    await sendCriticalAlert(subject, body);
-}
-
 async function main(): Promise<number> {
     // --redo: deliberately recompute a week that has already been promoted,
     // for when its source data turned out to be wrong. Pairs with
@@ -138,14 +100,7 @@ async function main(): Promise<number> {
     // The completeness checks below still apply in full.
     const redo = process.argv.includes('--redo');
 
-    await pool.query(`
-        CREATE TABLE IF NOT EXISTS promote_alert_log (
-            week_start date NOT NULL,
-            subject    text NOT NULL,
-            sent_at    timestamptz NOT NULL DEFAULT NOW(),
-            PRIMARY KEY (week_start, subject)
-        )
-    `);
+    await ensureWeeklyTables();
 
     if (await alreadyPromotedThisWeek()) {
         if (!redo) {
