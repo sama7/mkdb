@@ -347,6 +347,101 @@
 .chip-x { color: var(--f-muted); font-size: 1.05em; line-height: 1; }
 .chip:hover .chip-x { color: var(--f-text); }
 
+/* ---------- hide films I've seen ---------- */
+.hide-films {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.25rem;
+  padding: 0.7rem 1rem;
+  color: var(--f-text);
+  background: var(--f-bg);
+  border: 1px solid var(--f-border);
+  border-radius: var(--f-radius);
+}
+.hide-films-prompt { font-size: 0.95rem; font-weight: 600; }
+.hide-films-entry { display: flex; flex: 1 1 260px; gap: 0.5rem; max-width: 380px; }
+.hide-films-entry input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.5em 0.7em;
+  font-size: 16px;   /* below 16px, iOS zooms the page on focus */
+  font-family: inherit;
+  color: var(--f-text);
+  background: #141414;
+  border: 1px solid var(--f-border);
+  border-radius: 8px;
+  outline: none;
+}
+.hide-films-entry input::placeholder { color: rgba(255, 255, 255, 0.4); }
+.hide-films-entry input:focus {
+  border-color: var(--f-include);
+  box-shadow: 0 0 0 2px rgba(8, 196, 52, 0.18);
+}
+.hide-films-entry .filters-apply { flex: 0 0 auto; }
+
+.hide-films-user { display: flex; align-items: center; gap: 0.3rem; min-width: 0; }
+.hide-films-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hide-films-switches { display: flex; flex-wrap: wrap; gap: 0.6rem 1.25rem; }
+
+.hide-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.92rem;
+  cursor: pointer;
+}
+.hide-switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.hide-switch-track {
+  position: relative;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 20px;
+  background: #3a3a3a;
+  border-radius: 999px;
+  transition: background 0.18s ease;
+}
+.hide-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: #fff;
+  border-radius: 50%;
+  transition: transform 0.18s ease;
+}
+.hide-switch input:checked + .hide-switch-track { background: var(--f-include); }
+.hide-switch input:checked + .hide-switch-track::after { transform: translateX(16px); }
+.hide-switch input:focus-visible + .hide-switch-track { outline: 2px solid var(--f-include); outline-offset: 2px; }
+
+.hide-films-status { font-size: 0.85rem; color: rgba(255, 255, 255, 0.65); }
+.hide-films-status:empty { display: none; }
+.hide-films-status .is-error { color: var(--f-exclude); }
+
+.hide-progress { flex: 1 0 100%; }
+.hide-progress-text {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.1rem 1rem;
+  margin-bottom: 0.4rem;
+  font-size: 0.85rem;
+  color: rgba(255, 255, 255, 0.7);
+  font-variant-numeric: tabular-nums;
+}
+.hide-progress-track { height: 8px; overflow: hidden; background: #3a3a3a; border-radius: 999px; }
+/* The transition matches the poll interval, so the bar glides between updates. */
+.hide-progress-bar { height: 100%; background: var(--f-include); border-radius: 999px; transition: width 1.5s linear; }
+.hide-progress-track.is-indeterminate .hide-progress-bar { width: 30%; animation: hide-progress-slide 1.2s ease-in-out infinite alternate; }
+@keyframes hide-progress-slide { to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) {
+  .hide-progress-bar { transition: none; }
+  .hide-progress-track.is-indeterminate .hide-progress-bar { animation: none; }
+}
+
 /* ---------- responsive ---------- */
 /* Tablet: ranges stay 3-up, selects drop to 2-up. */
 @media (max-width: 900px) {
@@ -360,7 +455,7 @@
   .filters-grid.ranges { grid-template-columns: 1fr; }
   .filters-grid.selects { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0.7rem; }
   .filters-actions { margin-top: 0.8rem; padding-top: 0.7rem; }
-  .filters-apply { flex: 1 1 auto; }
+  .filters-actions .filters-apply { flex: 1 1 auto; }
 
   /* The dropdown is an overlay, so it doesn't have to live inside its
      half-width grid cell — let it use nearly the full viewport so long

@@ -1,4 +1,5 @@
 import pool from '../db/conn.js';
+import { normalizeUsername } from '../lib/profiles.js';
 import type { Request, Response } from 'express';
 import { ARRAY_FILTER_FIELDS, type ArrayFilterField, type GenreFilters, type MultiSelectFilters, type RankingFilters } from '../types/api.js';
 
@@ -123,7 +124,11 @@ async function _getFilmRankings(req: Request, res: Response, network: Network) {
         // film-details page could disagree by 1 on tied films.
         let query = `
             SELECT
-                total_count,
+                COUNT(*) OVER() AS total_count,
+                ranking, title, year, slug, genres, average_rating, rating_count
+            FROM (
+            SELECT
+                film_id,
                 ROW_NUMBER() OVER (ORDER BY (average_rating) DESC, (rating_count) DESC, film_id ASC) AS ranking,
                 title,
                 year,
@@ -139,8 +144,7 @@ async function _getFilmRankings(req: Request, res: Response, network: Network) {
                     f.slug,
                     f.genres,
                     AVG(r.rating) AS average_rating,
-                    COUNT(r.rating) AS rating_count,
-                    COUNT(*) OVER() AS total_count
+                    COUNT(r.rating) AS rating_count
                 FROM
                     films f
                 JOIN
@@ -175,9 +179,23 @@ async function _getFilmRankings(req: Request, res: Response, network: Network) {
 
         if (havingConditions.length > 0) query += ` HAVING ${havingConditions.join(' AND ')} `;
 
+        // Hidden films are dropped after ROW_NUMBER so the rest keep their real
+        // rank (#3, #8, #11) instead of being renumbered from 1.
+        const hidden: string[] = [];
+        const hideFor = normalizeUsername(merged.hideFor);
+        if (hideFor) {
+            for (const [on, column] of [[merged.hideWatched, 'watched'], [merged.hideWatchlist, 'watchlist']] as const) {
+                if (!on) continue;
+                hidden.push(`film_id NOT IN (SELECT unnest(${column}) FROM letterboxd_profiles WHERE username = $${paramIndex++})`);
+                queryParams.push(hideFor);
+            }
+        }
+
         query += `
             ) subquery
-            ORDER BY average_rating DESC, rating_count DESC, film_id ASC
+            ) ranked
+            ${hidden.length > 0 ? `WHERE ${hidden.join(' AND ')}` : ''}
+            ORDER BY ranking
             LIMIT $${paramIndex++} OFFSET $${paramIndex++};
         `;
         queryParams.push(limit, offset);

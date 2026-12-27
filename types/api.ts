@@ -24,7 +24,27 @@ export interface RankingFilters {
   directors?: MultiSelectFilters;
   countries?: MultiSelectFilters;
   languages?: MultiSelectFilters;
+  /** Letterboxd username whose films the two flags below hide. */
+  hideFor?: string;
+  hideWatched?: boolean;
+  hideWatchlist?: boolean;
 }
+
+/** Public Letterboxd lists that can be hidden from the rankings. */
+export const PROFILE_LIST_KINDS = ['watched', 'watchlist'] as const;
+export type ProfileListKind = (typeof PROFILE_LIST_KINDS)[number];
+
+export interface ProfileListStatus {
+  state: 'loading' | 'ready' | 'error';
+  /** Films fetched so far while loading, films known to MKDB once ready. */
+  count: number;
+  /** Size of the list on Letterboxd. Absent until known. */
+  total?: number;
+  /** Estimated time left, including any loads queued ahead of this one. */
+  secondsLeft?: number;
+}
+
+export type ProfileStatus = { username: string } & Partial<Record<ProfileListKind, ProfileListStatus>>;
 
 /** Distinct values available for the multi-select filters (see /api/filter-options). */
 export interface FilterOptions {

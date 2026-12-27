@@ -2,7 +2,7 @@
 
 A film-ranking site for the **Metropolis** and **Lycan** Letterboxd communities on Discord. Live at **[mkdb.co](https://mkdb.co)** (Metropolis) and **[mkdb.co/lank](https://mkdb.co/lank)** (Lycan).
 
-mkdb pulls weekly Letterboxd ratings from everyone the [metrodb](https://letterboxd.com/metrodb/) and [lycandb](https://letterboxd.com/lycandb/) accounts follow, computes pairwise user-similarity scores from rating overlap, and produces a community ranking that updates every Monday. Members can browse top films — filtered by genre, director, country, language, year, runtime, or rating count — plus week-over-week risers/fallers/new-entries and "neighbor" pages comparing two members' tastes side-by-side.
+mkdb pulls weekly Letterboxd ratings from everyone the [metrodb](https://letterboxd.com/metrodb/) and [lycandb](https://letterboxd.com/lycandb/) accounts follow, computes pairwise user-similarity scores from rating overlap, and produces a community ranking that updates every Monday. Members can browse top films — filtered by genre, director, country, language, year, runtime, or rating count — plus week-over-week risers/fallers/new-entries and "neighbor" pages comparing two members' tastes side-by-side. Anyone can also enter a Letterboxd username to hide the films they've already watched or watchlisted.
 
 Each Monday the pipeline also pushes the top 1000 to a Letterboxd list per network and posts a status update with five generated images to the Discord **#mank** channel. A Discord bot exposes the same data in-chat.
 
@@ -34,6 +34,7 @@ mkdb/
 │   └── discordRoutes.ts      # /api/discord/* — Discord bot routes
 ├── controllers/
 │   ├── filmController.ts
+│   ├── profileController.ts  # "hide films you've seen" endpoint
 │   └── discordController.ts
 ├── db/conn.ts                # pg Pool (reads DB_USER / DB_PASSWORD)
 ├── sync/                     # Weekly Letterboxd → DB pipeline
@@ -52,10 +53,13 @@ mkdb/
 │   └── mkdb.crontab          #   source of truth for the production schedule
 ├── lib/
 │   ├── fontconfig.ts         # points fontconfig at the bundled fonts (VPS has none)
-│   └── log-timestamps.ts     # prepends an ISO timestamp to every console line
+│   ├── log-timestamps.ts     # prepends an ISO timestamp to every console line
+│   └── profiles.ts           # on-demand watched/watchlist cache (see "Hiding films you've seen")
 ├── assets/fonts/             # Roboto (text) + Inter (▲/▼ glyphs Roboto lacks)
 ├── sql/
 │   ├── 001_schema_for_api.sql        # one-time API-migration ALTERs
+│   ├── 002_lank_network.sql          # one-time multi-network migration
+│   ├── 003_letterboxd_profiles.sql   # one-time table for "Hiding films you've seen"
 │   └── promote_and_rank.sql          # the promote transaction
 ├── client/                   # React + Vite frontend
 ├── discord-bot/              # mankbot — Discord.js slash commands (/mkdb, /lkdb)
@@ -77,6 +81,7 @@ Key tables (all live in the `mkdb` database):
 | `ratings` | `UNIQUE (user_id, film_id)`, `rating numeric(2,1) CHECK 0.5–5.0`. Shared across networks — no duplication for users in both. |
 | `user_similarity_scores` | `(user_a, user_b, network)`, `overlap_count`, `avg_rating_distance`, `similarity_score`. Symmetric. One row per pair per network. |
 | `film_rankings_history` | `(film_id, week, network)`. Monotonic `week` counter; trimmed to last 3 weeks per network on each promote. |
+| `letterboxd_profiles` | Cache of public watched films and watchlists, one row per username someone has entered on the site (members or not). PK `letterboxd_id`, unique lowercase `username`. `watched` / `watchlist` are `integer[]` of `film_id`, each with a `*_synced_at`. Safe to empty: it refills on demand. |
 | `users_stg`, `ratings_stg` | Staging mirrors. Truncated at start of each sync, swapped in by promote. |
 
 ## Networks (metro vs lank)
@@ -89,6 +94,18 @@ Two parallel communities ride on the same `users` / `ratings` / `films` tables:
 The two seeds overlap (~25 users at time of writing). A user followed by both is stored once with `is_metro = is_lycan = true`; their ratings sync once. Each sync's discover step calls Letterboxd's API for both seeds in turn and OR-merges the network flags into one `users_stg` row per Letterboxd ID.
 
 Each promote computes two ranking snapshots (one per network) into `film_rankings_history` and two similarity-score sets into `user_similarity_scores`. **Each network has its own week counter** — metro started at 1 in early 2026 and ticks weekly; lank started at 1 with the bootstrap and advances each Sunday alongside metro. They are not in lockstep. metro's HAVING floor is `>= 10` raters (community is ~340 users); lank lowers it to `>= 5` since the lycan pool is ~10× smaller.
+
+## Hiding films you've seen
+
+The main metro and lank rankings have a "Hide films you've seen" box. A visitor enters any public Letterboxd username and can switch on **Hide watched** and **Hide watchlist**. There is no sign-in, and the choice is remembered in that browser (`localStorage`, key `mkdb.hideFilms`).
+
+- **Loaded on demand.** There is no scheduled sync. The first request for a username pages the list from Letterboxd (100 films per call, 2 calls per second: about 5 seconds for a typical member, 30 for someone with 5,000 films) and stores it in `letterboxd_profiles`. A copy older than 24 hours is still served immediately while a fresh one loads behind it.
+- **Progress.** The client repeats `POST /api/profile/:username` until each list is `ready`. While loading, the response carries `count`, `total` (from the member's Letterboxd statistics) and `secondsLeft`, which drive the progress bar.
+- **One load at a time.** Loads run in a single in-memory queue of up to 20 to stay polite to Letterboxd, and `secondsLeft` includes the loads ahead. A server restart drops the queue; the next poll starts the load again.
+- **Real ranks are kept.** Films are hidden after ranking, so a list can read #3, #8, #11.
+- **Private lists.** A private watchlist comes back empty, and the page says so.
+
+Syncing all 357 members daily was considered in December 2026 and rejected for now: about 5,600 calls (51 minutes) for watched films, plus 4,700 (44 minutes) for watchlists.
 
 ## Environment variables
 
@@ -349,6 +366,7 @@ Site routes (mounted at `/api`, see [`routes/filmRoutes.ts`](routes/filmRoutes.t
 | `GET /neighbors/:a/:b` | Side-by-side neighbor comparison |
 | `GET /neighbors-agreed/:a/:b` | Films two neighbors rated similarly |
 | `GET /neighbors-differ/:a/:b` | Films two neighbors disagreed on |
+| `POST /profile/:username?lists=watched,watchlist` | Load, or poll, a public Letterboxd profile for hiding films. `/rankings` and `/lank` then accept `hideFor`, `hideWatched` and `hideWatchlist` in `filters`. |
 | `GET /evil-mank` | Bottom-ranked films (inverse of `/rankings`) |
 | `GET /lank` | Top-ranked films restricted to the **lank** subset (users followed by `lycandb`) |
 | `GET /lank/film/:slug` | Film details for the lank subset (lank rank, lank ratings only) |
@@ -437,6 +455,8 @@ cd discord-bot && npm ci && npm run build && cd ..   # compile bot → discord-b
 pm2 restart server
 pm2 restart mankbot
 ```
+
+If the change adds a file under `sql/`, apply it before restarting: `sudo -u postgres psql mkdb < sql/<file>.sql`.
 
 PostgreSQL runs locally on the droplet (UNIX socket, peer auth). nginx terminates TLS (Let's Encrypt) and reverse-proxies all traffic — including `/images/*` and the SPA HTML — to Node on `localhost:3000`. Posters and avatars are served from disk by Express's static middleware (`app.use('/images', express.static(...))`); the React `client/dist` bundle is served the same way.
 

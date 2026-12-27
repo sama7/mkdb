@@ -1,5 +1,6 @@
 import * as express from 'express';
 import * as filmController from '../controllers/filmController.js';
+import { postProfile } from '../controllers/profileController.js';
 
 const router = express.Router();
 
@@ -51,6 +52,10 @@ router.get('/filter-options', filmController.getFilterOptions);
 
 // GET /api/directors/search?query=… - type-ahead for the director filter (~29k distinct)
 router.get('/directors/search', filmController.searchDirectors);
+
+// POST /api/profile/:username?lists=watched,watchlist - load (or poll) a public
+// Letterboxd profile for the "hide films" option on the rankings
+router.post('/profile/:username', postProfile);
 
 // =============================================================================
 // Lank (lycandb subset) routes — same shape as the metro routes above, but
